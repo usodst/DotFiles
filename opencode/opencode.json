@@ -1,5 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "model": "ollama/qwen4:35b-a3b-q4_K_M",
   "mcp": {
     "servers": {
       "Azure": {
@@ -28,6 +29,15 @@
       "models": {
         "qwen3:30b": {
           "name": "Qwen3",
+          "capabilities": {
+            "tools": true,
+            "reasoning": {
+              "supported": true
+            }
+          }
+        },
+        "qwen4:35b-a3b-q4_K_M": {
+          "name": "Qwen4",
           "capabilities": {
             "tools": true,
             "reasoning": {
