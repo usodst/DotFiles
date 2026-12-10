@@ -1,0 +1,553 @@
+-- Azure Pipelines commands, including :AdoPipelineAudit.
+local cache = require("ado.cache")
+local client = require("ado.client")
+local ui = require("ado.ui")
+local util = require("ado.util")
+
+local M = {}
+
+local function project_key()
+	local ctx = client.context()
+	return ctx.project or "*"
+end
+
+--- Cached pipeline list for the current project; fetches when stale.
+---@param cb fun(list: table[])
+function M.ensure_list(cb)
+	local data = cache.get("pipelines", project_key())
+	if data then
+		cb(data)
+		return
+	end
+	client.run({ "pipelines", "list" }, {
+		on_success = function(list)
+			list = list or {}
+			cache.set("pipelines", project_key(), list)
+			cb(list)
+		end,
+	})
+end
+
+local function pipeline_line(p)
+	local parts = { p.name or "?" }
+	local folder = p.folder
+	if folder and folder ~= "" and folder ~= "\\" then
+		parts[#parts + 1] = "[" .. folder .. "]"
+	end
+	if p.defaultBranch then
+		parts[#parts + 1] = "(branch: " .. tostring(p.defaultBranch):gsub("^refs/heads/", "") .. ")"
+	end
+	return table.concat(parts, "  ")
+end
+
+--- Resolve a pipeline by name (exact, case-insensitive) or numeric id.
+---@return table|nil pipeline, string|nil err
+local function resolve_pipeline(list, target)
+	if target:match("^%d+$") then
+		for _, p in ipairs(list) do
+			if tostring(p.id) == target then
+				return p
+			end
+		end
+	end
+	local lower = target:lower()
+	for _, p in ipairs(list) do
+		if (p.name or ""):lower() == lower then
+			return p
+		end
+	end
+	local matches = {}
+	for _, p in ipairs(list) do
+		if (p.name or ""):lower():find(lower, 1, true) then
+			matches[#matches + 1] = p
+		end
+	end
+	if #matches == 1 then
+		return matches[1]
+	end
+	if #matches > 1 then
+		local names = {}
+		for _, p in ipairs(matches) do
+			names[#names + 1] = p.name or "?"
+		end
+		return nil, "ambiguous pipeline name; matches: " .. table.concat(names, ", ")
+	end
+	return nil, "no pipeline matching '" .. target .. "'"
+end
+
+--- Queue a run for a resolved pipeline.
+---@param p table pipeline object
+---@param branch string|nil
+function M.queue(p, branch)
+	local az_args = { "pipelines", "run", "--id", tostring(p.id) }
+	if branch and branch ~= "" then
+		az_args[#az_args + 1] = "--branch"
+		az_args[#az_args + 1] = branch
+	end
+	client.run(az_args, {
+		on_success = function()
+			vim.notify("ado: queued '" .. (p.name or tostring(p.id)) .. "'", vim.log.levels.INFO)
+		end,
+	})
+end
+
+function M.project_build_url()
+	local ctx = client.context()
+	return string.format("https://dev.azure.com/%s/%s/_build",
+		util.org_name(ctx.org) or "", util.urlencode(ctx.project or ""))
+end
+
+function M.pipeline_url(p)
+	local ctx = client.context()
+	return string.format("https://dev.azure.com/%s/%s/_build?definitionId=%s",
+		util.org_name(ctx.org) or "", util.urlencode(ctx.project or ""), tostring(p.id))
+end
+
+function M.build_url(b)
+	local ctx = client.context()
+	return string.format("https://dev.azure.com/%s/%s/_build/results?buildId=%s",
+		util.org_name(ctx.org) or "", util.urlencode(ctx.project or ""), tostring(b.id))
+end
+
+--- :AdoPipelines [filter]
+function M.cmd_list(args)
+	if not client.ensure_context({ "project" }) then
+		return
+	end
+	local filter = table.concat(args, " "):gsub("^%s+", ""):gsub("%s+$", "")
+	M.ensure_list(function(list)
+		if #list == 0 then
+			vim.notify("ado: no pipelines in this project", vim.log.levels.WARN)
+			return
+		end
+		local items = {}
+		for _, p in ipairs(list) do
+			local line = pipeline_line(p)
+			if filter == "" or line:lower():find(filter:lower(), 1, true) then
+				items[#items + 1] = { text = line, pipeline = p }
+			end
+		end
+		if #items == 0 then
+			vim.notify("ado: no pipelines match '" .. filter .. "'", vim.log.levels.WARN)
+			return
+		end
+		ui.pick({
+			prompt = "Pipelines  (CR: details · C-r: run · C-o: open in browser)",
+			items = items,
+			on_choice = function(item)
+				M.show(item.pipeline)
+			end,
+			actions = {
+				["<C-r>"] = function(item)
+					M.queue(item.pipeline, nil)
+				end,
+				["<C-o>"] = function(item)
+					vim.ui.open(M.pipeline_url(item.pipeline))
+				end,
+			},
+		})
+	end)
+end
+
+--- :AdoPipelineRun <name|id> [branch]
+function M.cmd_run(args)
+	if #args == 0 then
+		vim.notify("usage: :AdoPipelineRun <name|id> [branch]", vim.log.levels.WARN)
+		return
+	end
+	if not client.ensure_context({ "project" }) then
+		return
+	end
+	M.ensure_list(function(list)
+		local p, err = resolve_pipeline(list, args[1])
+		if not p then
+			vim.notify("ado: " .. err, vim.log.levels.ERROR)
+			return
+		end
+		M.queue(p, args[2])
+	end)
+end
+
+--- :AdoPipelineShow <name|id>
+function M.cmd_show(args)
+	if #args == 0 then
+		vim.notify("usage: :AdoPipelineShow <name|id>", vim.log.levels.WARN)
+		return
+	end
+	if not client.ensure_context({ "project" }) then
+		return
+	end
+	local target = table.concat(args, " ")
+	M.ensure_list(function(list)
+		local p, err = resolve_pipeline(list, target)
+		if not p then
+			vim.notify("ado: " .. err, vim.log.levels.ERROR)
+			return
+		end
+		M.show(p)
+	end)
+end
+
+--- Float with pipeline details + recent runs.
+function M.show(p)
+	client.run({ "pipelines", "build", "list", "--definition-ids", tostring(p.id), "--top", "10" }, {
+		on_success = function(builds)
+			builds = builds or {}
+			local lines = {}
+			local build_ids = {}
+			lines[#lines + 1] = "Pipeline: " .. (p.name or "?") .. "  (id: " .. tostring(p.id) .. ")"
+			local folder = p.folder
+			if folder and folder ~= "" and folder ~= "\\" then
+				lines[#lines + 1] = "Folder:   " .. folder
+			end
+			if p.defaultBranch then
+				lines[#lines + 1] = "Branch:   " .. tostring(p.defaultBranch)
+			end
+			if type(p.repository) == "table" and p.repository.name then
+				lines[#lines + 1] = "Repo:     " .. p.repository.name
+			end
+			lines[#lines + 1] = ""
+			lines[#lines + 1] = string.format("%-9s %-12s %-14s %-9s %s", "id", "number", "result", "sha", "finished")
+			for _, b in ipairs(builds) do
+				lines[#lines + 1] = string.format("#%-8s %-12s %-14s %-9s %s",
+					tostring(b.id or "?"),
+					tostring(b.buildNumber or "?"),
+					tostring(b.result or b.status or "?"),
+					util.truncate(tostring(b.sourceVersion or ""), 8),
+					tostring(b.finishTime or "?"):gsub("T", " "):sub(1, 16))
+				build_ids[#build_ids + 1] = b.id
+			end
+			if #builds == 0 then
+				lines[#lines + 1] = "(no runs yet)"
+			end
+			lines[#lines + 1] = ""
+			lines[#lines + 1] = "q: close · <CR>: open run in browser"
+			ui.float("Pipeline " .. tostring(p.name or ""), lines, {
+				on_line = function(lnum)
+					local id = build_ids[lnum]
+					if id then
+						vim.ui.open(M.build_url({ id = id }))
+					end
+				end,
+			})
+		end,
+	})
+end
+
+--- :AdoPipelineRuns [<name>]
+function M.cmd_runs(args)
+	if not client.ensure_context({ "project" }) then
+		return
+	end
+	local target = args[1]
+
+	---@param pipeline_id string|integer|nil
+	local function fetch(pipeline_id)
+		local az_args = { "pipelines", "build", "list", "--top", "50" }
+		if pipeline_id then
+			az_args[#az_args + 1] = "--definition-ids"
+			az_args[#az_args + 1] = tostring(pipeline_id)
+		end
+		client.run(az_args, {
+			on_success = function(builds)
+				builds = builds or {}
+				if #builds == 0 then
+					vim.notify("ado: no runs found", vim.log.levels.WARN)
+					return
+				end
+				local items = {}
+				for _, b in ipairs(builds) do
+					items[#items + 1] = {
+						text = string.format("#%s  %s  %s/%s  %s  %s",
+							tostring(b.id),
+							tostring(b.buildNumber or "?"),
+							tostring(b.result or "?"),
+							tostring(b.status or "?"),
+							util.truncate(tostring(b.sourceVersion or ""), 8),
+							tostring(b.finishTime or "?"):gsub("T", " "):sub(1, 16)),
+						build = b,
+					}
+				end
+				ui.pick({
+					prompt = "Pipeline runs  (CR: open in browser)",
+					items = items,
+					on_choice = function(item)
+						vim.ui.open(M.build_url(item.build))
+					end,
+				})
+			end,
+		})
+	end
+
+	if not target then
+		fetch(nil)
+		return
+	end
+	M.ensure_list(function(list)
+		local p, err = resolve_pipeline(list, target)
+		if not p then
+			vim.notify("ado: " .. err, vim.log.levels.ERROR)
+			return
+		end
+		fetch(p.id)
+	end)
+end
+
+--- :AdoPipelineCancel <runId>
+function M.cmd_cancel(args)
+	if #args == 0 or not args[1]:match("^%d+$") then
+		vim.notify("usage: :AdoPipelineCancel <runId>", vim.log.levels.WARN)
+		return
+	end
+	client.run({ "pipelines", "build", "cancel", "--id", args[1] }, {
+		on_success = function()
+			vim.notify("ado: cancelled build " .. args[1], vim.log.levels.INFO)
+		end,
+	})
+end
+
+--- :AdoPipelineOpen [<name>]
+function M.cmd_open(args)
+	if not client.ensure_context({ "project" }) then
+		return
+	end
+	local target = #args > 0 and table.concat(args, " ") or nil
+	if not target then
+		vim.ui.open(M.project_build_url())
+		return
+	end
+	M.ensure_list(function(list)
+		local p = resolve_pipeline(list, target)
+		if p then
+			vim.ui.open(M.pipeline_url(p))
+		else
+			vim.notify("ado: pipeline not resolved; opening project builds page", vim.log.levels.WARN)
+			vim.ui.open(M.project_build_url())
+		end
+	end)
+end
+
+----------------------------------------------------------------------------
+-- :AdoPipelineAudit [<commit>]
+--
+-- Shows every pipeline attached to the current repo with a three-state mark
+-- relative to the given commit:
+--   ✓  the latest run whose source is a descendant of the commit succeeded
+--   !  descendant runs exist, but the latest one did not succeed
+--   ✗  no run since the commit among the scanned runs
+-- Ancestry is checked with local git; when a run's source commit is not
+-- available locally, that run falls back to a timestamp comparison.
+----------------------------------------------------------------------------
+
+local function iso_utc(epoch)
+	return os.date("!%Y-%m-%dT%H:%M:%SZ", epoch)
+end
+
+--- Decide a pipeline's audit state from its recent builds (newest first).
+---@param builds table[]
+---@param sha string audited commit (full sha)
+---@param commit_epoch integer|nil
+---@param scan integer max runs to examine
+---@return string mark, string group, string detail
+local function evaluate_pipeline(builds, sha, commit_epoch, scan)
+	-- sort newest first client-side (finishTime may be absent on in-progress runs)
+	local sorted = {}
+	for _, b in ipairs(builds or {}) do
+		sorted[#sorted + 1] = b
+	end
+	table.sort(sorted, function(a, b)
+		return tostring(a.finishTime or "") > tostring(b.finishTime or "")
+	end)
+
+	local git = require("ado.git")
+	local latest_qualifying = nil
+	for i, b in ipairs(sorted) do
+		if i > scan then
+			break
+		end
+		local src = b.sourceVersion
+		if src and src ~= "" then
+			local anc = git.is_ancestor(sha, src)
+			local qualifies
+			if anc == true then
+				qualifies = true
+			elseif anc == nil and commit_epoch then
+				-- run source not available locally: timestamp heuristic
+				qualifies = tostring(b.finishTime or "") >= iso_utc(commit_epoch)
+			else
+				qualifies = false
+			end
+			if qualifies then
+				latest_qualifying = b
+				break
+			end
+		end
+	end
+
+	if not latest_qualifying then
+		return "✗", "AdoFail", "no run since commit"
+	end
+
+	local result = tostring(latest_qualifying.result or latest_qualifying.status or "?")
+	if result:lower() == "succeeded" then
+		return "✓", "AdoPass", string.format("run #%s succeeded  %s  %s",
+			tostring(latest_qualifying.id),
+			util.truncate(tostring(latest_qualifying.sourceVersion or ""), 8),
+			tostring(latest_qualifying.finishTime or "?"):gsub("T", " "):sub(1, 16))
+	end
+	return "!", "AdoWarn", string.format("latest descendant run #%s %s  %s  %s",
+		tostring(latest_qualifying.id),
+		result,
+		util.truncate(tostring(latest_qualifying.sourceVersion or ""), 8),
+		tostring(latest_qualifying.finishTime or "?"):gsub("T", " "):sub(1, 16))
+end
+
+function M.cmd_audit(args)
+	local git = require("ado.git")
+	local root = git.root()
+	if not root then
+		vim.notify("ado: not inside a git repository", vim.log.levels.WARN)
+		return
+	end
+
+	local commit_arg = args[1]
+	local sha = git.resolve_commit(commit_arg or "HEAD", root)
+	if not sha then
+		vim.notify("ado: cannot resolve commit '" .. tostring(commit_arg) .. "'", vim.log.levels.WARN)
+		return
+	end
+
+	local remote = git.parse_ado_remote(git.origin_url(root))
+	if not remote then
+		vim.notify("ado: current repository has no Azure DevOps remote — the audit needs one to find pipelines", vim.log.levels.WARN)
+		return
+	end
+	if not client.ensure_context({ "org" }) then
+		return
+	end
+
+	local commit_epoch = git.commit_time(sha, root)
+	local subject = git.commit_subject(sha, root) or ""
+
+	vim.notify(string.format("ado: auditing pipelines of %s against %s…", remote.repo, util.truncate(sha, 8)), vim.log.levels.INFO)
+
+	client.run({ "pipelines", "list", "--repository", remote.repo }, {
+		on_success = function(pipes)
+			pipes = pipes or {}
+			if #pipes == 0 then
+				-- Defensive: if --repository wants an ID rather than a name,
+				-- resolve the repo id and retry once before giving up.
+				require("ado.repos").ensure_list(function(repos)
+					local id
+					for _, r in ipairs(repos or {}) do
+						if r.name == remote.repo then
+							id = r.id
+							break
+						end
+					end
+					if id and tostring(id) ~= remote.repo then
+						client.run({ "pipelines", "list", "--repository", tostring(id) }, {
+							on_success = function(pipes2)
+								pipes2 = pipes2 or {}
+								if #pipes2 > 0 then
+									M.audit_run(pipes2, sha, commit_epoch, subject, remote)
+								else
+									vim.notify("ado: no pipelines attached to repository '" .. remote.repo .. "'", vim.log.levels.WARN)
+								end
+							end,
+							on_error = function()
+								vim.notify("ado: no pipelines attached to repository '" .. remote.repo .. "'", vim.log.levels.WARN)
+							end,
+						})
+					else
+						vim.notify("ado: no pipelines attached to repository '" .. remote.repo .. "'", vim.log.levels.WARN)
+					end
+				end)
+				return
+			end
+			M.audit_run(pipes, sha, commit_epoch, subject, remote)
+		end,
+		on_error = function(msg)
+			vim.notify(msg, vim.log.levels.ERROR)
+		end,
+	})
+end
+
+--- Fan out one build-list query per pipeline, then render the audit float.
+function M.audit_run(pipes, sha, commit_epoch, subject, remote)
+	local scan = tonumber(vim.g.ado_audit_scan) or 20
+	local rows = {}
+	for i, p in ipairs(pipes) do
+		rows[i] = { pipeline = p, mark = "?", group = "AdoMuted", detail = "…" }
+	end
+
+	local pending = #pipes
+	local function render()
+		pending = pending - 1
+		if pending > 0 then
+			return
+		end
+		M.render_audit(rows, sha, commit_epoch, subject, remote)
+	end
+
+	for i, p in ipairs(pipes) do
+		client.run({ "pipelines", "build", "list", "--definition-ids", tostring(p.id), "--top", tostring(scan) }, {
+			on_success = function(builds)
+				local mark, group, detail = evaluate_pipeline(builds or {}, sha, commit_epoch, scan)
+				rows[i].mark = mark
+				rows[i].group = group
+				rows[i].detail = detail
+				render()
+			end,
+			on_error = function(msg)
+				rows[i].mark = "✗"
+				rows[i].group = "AdoFail"
+				rows[i].detail = "error: " .. util.truncate(msg, 80)
+				render()
+			end,
+		})
+	end
+end
+
+function M.render_audit(rows, sha, commit_epoch, subject, remote)
+	local lines = {}
+	local extmarks = {}
+	local counts = { pass = 0, fail = 0, warn = 0 }
+
+	local header = string.format("Azure Pipeline audit — %s / %s", remote.org:match("([^/]+)$") or "?", remote.project)
+	lines[#lines + 1] = header
+	lines[#lines + 1] = string.format("Commit: %s  %s%s",
+		util.truncate(sha, 8),
+		util.truncate(subject, 60),
+		commit_epoch and ("  (" .. os.date("!%Y-%m-%d", commit_epoch) .. ")") or "")
+	lines[#lines + 1] = ""
+
+	for i, row in ipairs(rows) do
+		if row.group == "AdoPass" then
+			counts.pass = counts.pass + 1
+		elseif row.group == "AdoFail" then
+			counts.fail = counts.fail + 1
+		elseif row.group == "AdoWarn" then
+			counts.warn = counts.warn + 1
+		end
+		local name = row.pipeline.name or "?"
+		lines[#lines + 1] = string.format("  %s %-40s %s", row.mark, util.truncate(name, 40), row.detail)
+		extmarks[#extmarks + 1] = { row = #lines, col = 2, len = #row.mark, group = row.group }
+	end
+
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = string.format("✓ %d   ✗ %d   ! %d", counts.pass, counts.fail, counts.warn)
+	lines[#lines + 1] = "q: close · <CR>: open pipeline in browser"
+
+	ui.float("AdoPipelineAudit", lines, {
+		extmarks = extmarks,
+		on_line = function(lnum)
+			local row = rows[lnum - 3] -- skip header (3 lines)
+			if row and row.pipeline then
+				vim.ui.open(M.pipeline_url(row.pipeline))
+			end
+		end,
+	})
+end
+
+return M

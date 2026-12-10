@@ -68,3 +68,6 @@ vim.filetype.add({
 })
 
 vim.cmd.colorscheme("default")
+
+-- Azure DevOps integration (:AdoHelp for the command reference)
+require("ado").setup()
