@@ -60,11 +60,15 @@ function M.parse_ado_remote(url)
 	-- git@ssh.dev.azure.com:v3/{org}/{project}/{repo}
 	org, project, repo = url:match("^git@ssh%.dev%.azure%.com:v3/([^/]+)/([^/]+)/([^/]+)$")
 	if not org then
+		-- https://{organization}@dev.azure.com/{org}/{project}/_git/{repo}
+		org, project, repo = url:match("^https://[^/]+@dev%.azure%.com/([^/]+)/([^/]+)/_git/([^/]+)$")
+	end
+	if not org then
 		-- https://dev.azure.com/{org}/{project}/_git/{repo}
 		org, project, repo = url:match("^https://dev%.azure%.com/([^/]+)/([^/]+)/_git/([^/]+)$")
-		if org then
-			project = util.urldecode(project)
-		end
+	end
+	if org then
+		project = util.urldecode(project)
 	end
 	if not org then
 		-- https://{org}.visualstudio.com/DefaultCollection/{project}/_git/{repo}
