@@ -140,7 +140,7 @@ local HELP_LINES = {
 	"  :AdoPipelineAudit [<commit>]       per-pipeline ✓/✗/! audit vs. a commit (default HEAD)",
 	"",
 	"Boards",
-	"  :AdoWorkItemList [wiql]        list work items (WIQL; default: open items)",
+	"  :AdoWorkItemList [wiql]        list work items (WIQL; default: assigned to me, open)",
 	"  :AdoWorkItemShow <id>           work item details",
 	"  :AdoWorkItemCreate              create a work item (type → title → description)",
 	"  :AdoWorkItemUpdate <id>         update state / assigned-to / title",

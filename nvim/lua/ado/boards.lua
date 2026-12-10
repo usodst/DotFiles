@@ -11,13 +11,17 @@ local function project_key()
 	return ctx.project or "*"
 end
 
+--- Default query for :AdoWorkItemList: items assigned to the signed-in user
+--- (the @me macro resolves server-side), excluding closed/removed items.
+--- Override with vim.g.ado_default_wiql.
 local function default_wiql()
 	if type(vim.g.ado_default_wiql) == "string" and vim.g.ado_default_wiql ~= "" then
 		return vim.g.ado_default_wiql
 	end
 	return "SELECT [System.Id], [System.Title], [System.State], [System.WorkItemType], [System.AssignedTo] "
 		.. "FROM workitems "
-		.. "WHERE [System.State] <> 'Closed' AND [System.State] <> 'Removed' "
+		.. "WHERE [System.AssignedTo] = @me "
+		.. "AND [System.State] <> 'Closed' AND [System.State] <> 'Removed' "
 		.. "ORDER BY [System.ChangedDate] DESC"
 end
 
