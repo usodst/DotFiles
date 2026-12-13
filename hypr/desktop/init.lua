@@ -1,7 +1,7 @@
 -- See https://wiki.hypr.land/Configuring/Basics/Monitors/
 hl.monitor({
 	output = "DP-4",
-	mode = "3840x2160@240HZ",
+	mode = "3440x1440@239.99HZ",
 	position = "0x0",
 	scale = 1,
 	bitdepth = 10,
