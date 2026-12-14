@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Adjust external monitor brightness over DDC/CI.
+# Adjust display brightness via DDC/CI (external) or sysfs backlight (laptop/tablet).
 
 set -euo pipefail
 
@@ -17,17 +17,41 @@ if [[ "$#" -lt 1 ]]; then
 	usage
 fi
 
+notify_percent() {
+	local percent="$1"
+	notify-send -h string:x-canonical-private-synchronous:brightness \
+		-h "int:value:$percent" \
+		"Brightness" "${percent}%"
+}
+
+focused_output() {
+	if ! command -v hyprctl >/dev/null 2>&1; then
+		return 1
+	fi
+	hyprctl monitors -j 2>/dev/null | jq -r '
+		(map(select(.focused == true))[0].name)
+		// (.[0].name)
+		// empty
+	'
+}
+
+is_builtin_output() {
+	case "$1" in
+		eDP-* | LVDS-* | DSI-*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+has_sysfs_backlight() {
+	command -v brightnessctl >/dev/null 2>&1 || return 1
+	compgen -G /sys/class/backlight/* >/dev/null
+}
+
 # Prefer focused Hyprland output; fall back to first connected connector with an i2c bus.
 resolve_bus() {
 	local output="" connector bus_path
 
-	if command -v hyprctl >/dev/null 2>&1; then
-		output=$(hyprctl monitors -j 2>/dev/null | jq -r '
-			(map(select(.focused == true))[0].name)
-			// (.[0].name)
-			// empty
-		')
-	fi
+	output=$(focused_output || true)
 
 	if [[ -n "$output" ]]; then
 		for connector in /sys/class/drm/card*-"$output"; do
@@ -54,43 +78,109 @@ resolve_bus() {
 	return 1
 }
 
+# Sysfs floor as a percent of max. OSD 0% maps here so the panel never blanks.
+SYSFS_MIN_PERCENT=1
+
+apply_sysfs() {
+	local op="$1" value="$2"
+	local current max min target percent
+
+	max=$(brightnessctl m)
+	current=$(brightnessctl g)
+	min=$((max * SYSFS_MIN_PERCENT / 100))
+	[[ "$min" -lt 1 ]] && min=1
+
+	# Remap [min, max] ↔ OSD [0, 100] so "0%" stays faintly lit.
+	# Round (not truncate) or relative steps drift off the 5% grid.
+	percent=$((((current - min) * 100 + (max - min) / 2) / (max - min)))
+	[[ "$percent" -lt 0 ]] && percent=0
+	[[ "$percent" -gt 100 ]] && percent=100
+
+	case "$op" in
+		inc) percent=$((percent + value)) ;;
+		dec) percent=$((percent - value)) ;;
+		set) percent=$value ;;
+	esac
+	[[ "$percent" -lt 0 ]] && percent=0
+	[[ "$percent" -gt 100 ]] && percent=100
+
+	target=$((min + percent * (max - min) / 100))
+	brightnessctl -q set "$target"
+
+	notify_percent "$percent"
+}
+
+apply_ddc() {
+	local op="$1" value="$2"
+	local bus current max percent
+	local -a vcp_args
+
+	bus=$(resolve_bus) || return 1
+
+	case "$op" in
+		inc) vcp_args=(10 + "$value") ;;
+		dec) vcp_args=(10 - "$value") ;;
+		set) vcp_args=(10 "$value") ;;
+	esac
+
+	# --bus avoids a full detect (~seconds). Low sleep multiplier keeps OSD-feel snappy.
+	ddcutil --bus "$bus" --sleep-multiplier .1 setvcp "${vcp_args[@]}" >/dev/null 2>&1 || return 1
+
+	# Brief form: "VCP 10 C <current> <max>"
+	read -r _ _ _ current max <<<"$(ddcutil --bus "$bus" --sleep-multiplier .1 getvcp 10 --brief)"
+	percent=$((current * 100 / max))
+	notify_percent "$percent"
+}
+
 step=5
+op=""
+value=""
+
 case "$1" in
 	up)
 		[[ "$#" -ge 2 ]] && step="$2"
-		vcp_args=(10 + "$step")
+		op=inc
+		value="$step"
 		;;
 	down)
 		[[ "$#" -ge 2 ]] && step="$2"
-		vcp_args=(10 - "$step")
+		op=dec
+		value="$step"
 		;;
 	+[0-9]*)
-		vcp_args=(10 + "${1#+}")
+		op=inc
+		value="${1#+}"
 		;;
 	-[0-9]*)
-		vcp_args=(10 - "${1#-}")
+		op=dec
+		value="${1#-}"
 		;;
 	[0-9]*)
-		vcp_args=(10 "$1")
+		op=set
+		value="$1"
 		;;
 	*)
 		usage
 		;;
 esac
 
-bus=$(resolve_bus) || {
-	echo "Could not resolve monitor i2c bus" 1>&2
-	notify-send -u critical "Brightness" "No DDC-capable monitor found"
-	exit 1
-}
+output=$(focused_output || true)
 
-# --bus avoids a full detect (~seconds). Low sleep multiplier keeps OSD-feel snappy.
-ddcutil --bus "$bus" --sleep-multiplier .1 setvcp "${vcp_args[@]}" >/dev/null
+# Built-in panels (Surface, laptops) use sysfs backlight; externals use DDC/CI.
+if [[ -n "$output" ]] && is_builtin_output "$output" && has_sysfs_backlight; then
+	apply_sysfs "$op" "$value"
+	exit 0
+fi
 
-# Brief form: "VCP 10 C <current> <max>"
-read -r _ _ _ current max <<<"$(ddcutil --bus "$bus" --sleep-multiplier .1 getvcp 10 --brief)"
-percent=$((current * 100 / max))
+if apply_ddc "$op" "$value"; then
+	exit 0
+fi
 
-notify-send -h string:x-canonical-private-synchronous:brightness \
-	-h "int:value:$percent" \
-	"Brightness" "${percent}%"
+if has_sysfs_backlight; then
+	apply_sysfs "$op" "$value"
+	exit 0
+fi
+
+echo "No brightness backend available (ddcutil / brightnessctl)" 1>&2
+notify-send -u critical "Brightness" "No brightness control available"
+exit 1

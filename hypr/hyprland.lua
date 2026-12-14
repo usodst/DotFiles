@@ -337,7 +337,7 @@ hl.bind(
 	hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),
 	{ locked = true, repeating = true }
 )
--- External monitor brightness via DDC/CI (see ~/.local/bin/brightness)
+-- Display brightness via DDC/CI or sysfs backlight (see ~/.local/bin/brightness)
 hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd("~/.local/bin/brightness up"), { locked = true, repeating = true })
 hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("~/.local/bin/brightness down"), { locked = true, repeating = true })
 
