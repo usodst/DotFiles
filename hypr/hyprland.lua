@@ -51,20 +51,11 @@ hl.env("HYPRCURSOR_SIZE", "24")
 -- See https://wiki.hypr.land/Configuring/Basics/Autostart/
 
 hl.on("hyprland.start", function()
+	-- Long-running apps are started by systemd user units (see systemd/user/).
 	hl.exec_cmd('gsettings set org.gnome.desktop.interface gtk-theme "Adwaita-dark"')
 	hl.exec_cmd('gsettings set org.gnome.desktop.interface color-scheme "prefer-dark"')
 	hl.exec_cmd('gsettings set org.gnome.desktop.interface icon-theme "breeze-dark"')
 	hl.exec_cmd("dbus-update-activation-environment --systemd GTK_THEME")
-	hl.exec_cmd("waybar & hypridle 2>/tmp/hyprlog.txt & mako & hyprpaper &")
-	hl.exec_cmd("systemctl --user start hyprpolkitagent")
-	hl.exec_cmd("nm-applet")
-	hl.exec_cmd("blueman-applet")
-	hl.exec_cmd("wl-clip-persist --clipboard regular")
-	hl.exec_cmd("/usr/lib/pam_kwallet_init")
-	hl.exec_cmd("wl-paste --watch cliphist store")
-	hl.exec_cmd("solaar -w hide")
-	hl.exec_cmd("vesktop")
-	hl.exec_cmd("steam")
 end)
 
 -----------------------
@@ -256,10 +247,7 @@ hl.bind(mainMod .. " + RETURN", hl.dsp.exec_cmd(terminal))
 hl.bind(mainMod .. " + B", hl.dsp.exec_cmd(browser))
 hl.bind(mainMod .. " + C", hl.dsp.exec_cmd(code))
 hl.bind(mainMod .. " + Q", hl.dsp.window.close())
-hl.bind(
-	mainMod .. " + SHIFT + E",
-	hl.dsp.exec_cmd("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'")
-)
+hl.bind(mainMod .. " + SHIFT + E", hl.dsp.exec_cmd("uwsm stop"))
 hl.bind(mainMod .. " + ESCAPE", hl.dsp.exec_cmd("hyprlock >/tmp/hyprlock.txt 2>&1"))
 hl.bind(mainMod .. " + CTRL + ESCAPE", function()
 	hl.timer(function()

@@ -1,0 +1,13 @@
+[Unit]
+Description=Unlock KWallet from PAM credentials (Hyprland)
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=XDG_CURRENT_DESKTOP=Hyprland
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/pam_kwallet_init
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical-session.target
