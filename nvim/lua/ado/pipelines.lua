@@ -89,9 +89,11 @@ local function clean_yaml_value(s)
 end
 
 --- Best-effort parse of a top-level YAML `parameters:` block.
---- Returns an array of { name, display, type, default, values }, or nil when no
---- parsable block exists. Deliberately lenient: anything unusual degrades to
---- fewer/looser entries, and callers fall back to free-form input on nil.
+--- Returns an array of { name, display, type, default, default_list?, values },
+--- or nil when no parsable block exists. Deliberately lenient: anything unusual
+--- degrades to fewer/looser entries, and callers fall back to free-form input on
+--- nil. Block-form defaults (`default:` followed by deeper-indented lines) land
+--- in `default_list` as raw item lines.
 local function parse_yaml_parameters(yaml)
 	if type(yaml) ~= "string" then
 		return nil
@@ -114,6 +116,7 @@ local function parse_yaml_parameters(yaml)
 	local cur
 	local in_values = false
 	local entry_indent -- dash indent of parameter entries; nested "- name:" lines are deeper
+	local default_indent -- indent of a `default:` key whose block value is being collected
 	for i = start_idx + 1, #lines do
 		local line = lines[i]
 		local text = line:gsub("^%s+", ""):gsub("%s+$", "")
@@ -124,37 +127,57 @@ local function parse_yaml_parameters(yaml)
 			if indent == 0 and not text:match("^-") then
 				break -- next top-level key: the parameters block ended
 			end
-			local m = text:match("^-%s+name:%s*(.+)$")
-			if m and (entry_indent == nil or indent <= entry_indent) then
-				-- a new parameter entry; nested "- name:" mappings (e.g. inside
-				-- an object-typed `default:`) are indented deeper and skipped
-				if entry_indent == nil then
-					entry_indent = indent
+			local collected = false
+			if default_indent then
+				if indent > default_indent or (indent == default_indent and text:match("^%-")) then
+					-- continuation of a block-form `default:` value: its list
+					-- items / mapping lines sit at (or deeper than) the key
+					cur.default_list = cur.default_list or {}
+					cur.default_list[#cur.default_list + 1] = text
+					collected = true
+				else
+					default_indent = nil
 				end
-				cur = { name = clean_yaml_value(m) }
-				params[#params + 1] = cur
-				in_values = false
-			elseif in_values and text:match("^-%s+") then
-				-- a item of the current parameter's `values:` list
-				cur.values = cur.values or {}
-				cur.values[#cur.values + 1] = clean_yaml_value(text:match("^-%s+(.+)$"))
-			elseif cur then
-				in_values = false
-				local key, val = text:match("^([%w_]+):%s*(.*)$")
-				if key then
-					if key == "displayName" then
-						cur.display = clean_yaml_value(val)
-					elseif key == "type" then
-						cur.type = clean_yaml_value(val)
-					elseif key == "default" then
-						cur.default = clean_yaml_value(val)
-					elseif key == "values" then
-						cur.values = {}
-						if val == "" then
-							in_values = true
-						else
-							for item in val:gmatch("[^,]+") do
-								cur.values[#cur.values + 1] = clean_yaml_value(item)
+			end
+			if not collected then
+				local m = text:match("^-%s+name:%s*(.+)$")
+				if m and (entry_indent == nil or indent <= entry_indent) then
+					-- a new parameter entry; nested "- name:" mappings (e.g. inside
+					-- an object-typed `default:`) are indented deeper, not entries
+					if entry_indent == nil then
+						entry_indent = indent
+					end
+					cur = { name = clean_yaml_value(m) }
+					params[#params + 1] = cur
+					in_values = false
+				elseif in_values and text:match("^-%s+") then
+					-- a item of the current parameter's `values:` list
+					cur.values = cur.values or {}
+					cur.values[#cur.values + 1] = clean_yaml_value(text:match("^-%s+(.+)$"))
+				elseif cur then
+					in_values = false
+					local key, val = text:match("^([%w_]+):%s*(.*)$")
+					if key then
+						if key == "displayName" then
+							cur.display = clean_yaml_value(val)
+						elseif key == "type" then
+							cur.type = clean_yaml_value(val)
+						elseif key == "default" then
+							cur.default = clean_yaml_value(val)
+							if val == "" then
+								-- block-form value: collect the deeper-indented lines that follow
+								default_indent = indent
+							end
+						elseif key == "values" then
+							cur.values = {}
+							if val == "" then
+								in_values = true
+							else
+								-- tolerate inline flow style: values: [a, b]
+								val = val:gsub("^%[", ""):gsub("%]$", "")
+								for item in val:gmatch("[^,]+") do
+									cur.values[#cur.values + 1] = clean_yaml_value(item)
+								end
 							end
 						end
 					end
@@ -163,6 +186,51 @@ local function parse_yaml_parameters(yaml)
 		end
 	end
 	return params
+end
+
+--- Minimal JSON string escaping (values are single-line raw YAML scalars).
+local function json_string(s)
+	s = s:gsub("\\", "\\\\"):gsub('"', '\\"')
+	return '"' .. s .. '"'
+end
+
+--- Encode a block-form `default:` value (raw collected lines) as compact JSON
+--- for prompt prefill: dashed items become a JSON array (each "key: value" item
+--- becomes an object), undashed items are merged as a single JSON object.
+--- Returns nil when undashed items don't all parse as "key: value" pairs.
+local function encode_default_list(items)
+	local is_list = false
+	for _, it in ipairs(items) do
+		if it:match("^%-") then
+			is_list = true
+			break
+		end
+	end
+	local function scalar(s)
+		return json_string(clean_yaml_value(s))
+	end
+	if is_list then
+		local parts = {}
+		for _, it in ipairs(items) do
+			local body = it:gsub("^%-+%s*", "")
+			local key, val = body:match("^([%w_.%-]+)%s*:%s*(.*)$")
+			if key then
+				parts[#parts + 1] = "{" .. json_string(key) .. ":" .. scalar(val) .. "}"
+			else
+				parts[#parts + 1] = scalar(body)
+			end
+		end
+		return "[" .. table.concat(parts, ",") .. "]"
+	end
+	local parts = {}
+	for _, it in ipairs(items) do
+		local key, val = it:match("^([%w_.%-]+)%s*:%s*(.*)$")
+		if not key then
+			return nil
+		end
+		parts[#parts + 1] = json_string(key) .. ":" .. scalar(val)
+	end
+	return "{" .. table.concat(parts, ",") .. "}"
 end
 
 --- Fetch a pipeline's YAML source from its repository (nil on any failure).
@@ -238,6 +306,8 @@ end
 
 --- Prompt for each discovered runtime parameter, then queue the run.
 --- params == nil means discovery failed → single free-form prompt instead.
+--- Parameters whose YAML default is a block-form list are pre-filled with the
+--- default serialized as compact JSON.
 function M.prompt_params(p, branch, params)
 	if params == nil then
 		vim.ui.input({ prompt = "Parameters (name=value pairs, empty to skip): " }, function(text)
@@ -269,7 +339,14 @@ function M.prompt_params(p, branch, params)
 				step(i + 1)
 			end)
 		else
-			local def = pd.default ~= nil and tostring(pd.default) or ""
+			local def
+			if pd.default_list and #pd.default_list > 0 then
+				-- block-form default (list/mapping): prefill as compact JSON
+				def = encode_default_list(pd.default_list)
+			end
+			if def == nil then
+				def = pd.default ~= nil and tostring(pd.default) or ""
+			end
 			vim.ui.input({ prompt = label .. ": ", default = def }, function(text)
 				if text == nil then
 					return

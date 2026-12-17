@@ -69,7 +69,8 @@ end
 function M.float(title, lines, opts)
 	opts = opts or {}
 	lines = lines or {}
-	local width = math.min(opts.width or 100, math.max(vim.o.columns - 4, 20))
+	-- default width mirrors telescope's picker layout: 80% of the editor
+	local width = math.min(opts.width or math.floor(vim.o.columns * 0.8), math.max(vim.o.columns - 4, 20))
 	local height = math.min(math.max(#lines + 2, opts.min_height or 8), math.max(vim.o.lines - 4, 5))
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
