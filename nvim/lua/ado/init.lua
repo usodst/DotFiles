@@ -132,7 +132,7 @@ local HELP_LINES = {
 	"",
 	"Pipelines",
 	"  :AdoPipelines [filter]           browse pipelines (CR: details, C-r: run, C-o: web)",
-	"  :AdoPipelineRun <name|id> [branch]   queue a run (prompts: branch, parameters)",
+	"  :AdoPipelineRun <name|id> [branch]   queue a run (prompts: branch, parameters, confirm)",
 	"  :AdoPipelineShow <name|id>        pipeline details + recent runs",
 	"  :AdoPipelineRuns [<name>]         recent runs (all pipelines, or one)",
 	"  :AdoPipelineCancel <runId>         cancel a running build",

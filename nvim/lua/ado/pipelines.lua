@@ -304,7 +304,55 @@ function M.ensure_params(p, branch, cb)
 	end)
 end
 
---- Prompt for each discovered runtime parameter, then queue the run.
+--- Final confirmation gate before a run is queued: shows the pipeline, branch,
+--- and every parameter value that will be sent. y/<CR> queues the run, n
+--- re-enters the parameter prompts, q/<Esc> cancels. params is the discovered
+--- parameter schema (nil when discovery failed) so "n" can restart the prompts.
+local function confirm_and_queue(p, branch, params_str, params)
+	local lines = {}
+	lines[#lines + 1] = "Pipeline: " .. (p.name or "?")
+	lines[#lines + 1] = "Branch:   " .. ((branch and branch ~= "") and branch or "(pipeline default)")
+	lines[#lines + 1] = ""
+	local entries = {}
+	for pair in (params_str or ""):gmatch("%S+") do
+		entries[#entries + 1] = pair
+	end
+	if #entries > 0 then
+		lines[#lines + 1] = "Parameters:"
+		for _, pair in ipairs(entries) do
+			lines[#lines + 1] = "  " .. pair
+		end
+	else
+		lines[#lines + 1] = "(no parameters)"
+	end
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "y/CR: queue run · n: re-enter parameters · q/Esc: cancel"
+
+	local win
+	local function close()
+		if win and vim.api.nvim_win_is_valid(win) then
+			vim.api.nvim_win_close(win, true)
+		end
+	end
+	_, win = ui.float("Confirm run: " .. (p.name or ""), lines, {
+		keymaps = {
+			["y"] = function()
+				close()
+				M.queue(p, branch, params_str)
+			end,
+			["<CR>"] = function()
+				close()
+				M.queue(p, branch, params_str)
+			end,
+			["n"] = function()
+				close()
+				M.prompt_params(p, branch, params)
+			end,
+		},
+	})
+end
+
+--- Prompt for each discovered runtime parameter, then confirm before queueing.
 --- params == nil means discovery failed → single free-form prompt instead.
 --- Parameters whose YAML default is a block-form list are pre-filled with the
 --- default serialized as compact JSON.
@@ -314,18 +362,18 @@ function M.prompt_params(p, branch, params)
 			if text == nil then
 				return
 			end
-			M.queue(p, branch, text)
+			confirm_and_queue(p, branch, text, nil)
 		end)
 		return
 	end
 	if #params == 0 then
-		M.queue(p, branch, nil)
+		confirm_and_queue(p, branch, nil, params)
 		return
 	end
 	local values = {}
 	local function step(i)
 		if i > #params then
-			M.queue(p, branch, table.concat(values, " "))
+			confirm_and_queue(p, branch, table.concat(values, " "), params)
 			return
 		end
 		local pd = params[i]
