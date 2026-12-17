@@ -181,6 +181,45 @@ function M.field_text(value)
 	return tostring(value)
 end
 
+--- Strip HTML markup from a string and decode common entities. Work item
+--- discussion comments arrive with format "html"; <br>/closing block tags
+--- become newlines, everything else is dropped.
+---@param s any
+---@return string
+function M.strip_html(s)
+	if s == nil then
+		return ""
+	end
+	s = tostring(s)
+	s = s:gsub("<%s*br%s*/?%s*>", "\n")
+	s = s:gsub("</%s*[a-zA-Z][^<>]*>", "\n")
+	s = s:gsub("<[^<>]*>", "")
+	local named = {
+		["&lt;"] = "<",
+		["&gt;"] = ">",
+		["&quot;"] = '"',
+		["&apos;"] = "'",
+		["&#39;"] = "'",
+		["&nbsp;"] = " ",
+	}
+	s = s:gsub("&[%w#]+;", function(entity)
+		if named[entity] then
+			return named[entity]
+		end
+		local num = entity:match("^&#(%d+);$")
+		if num then
+			local ok, ch = pcall(utf8.char, tonumber(num))
+			if ok then
+				return ch
+			end
+		end
+		return entity
+	end)
+	-- &amp; last so "&amp;lt;" decodes to "&lt;" and not "<"
+	s = s:gsub("&amp;", "&")
+	return s
+end
+
 --- Split a string on a plain separator (no magic/pattern characters).
 ---@return string[]
 function M.split(s, sep)

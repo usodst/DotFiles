@@ -94,14 +94,28 @@ function M.commits(lead)
 	return out
 end
 
---- Work item IDs from the most recent :AdoWorkItemList.
+--- Work item IDs from the default work-item query (warms the cache on miss).
 function M.wiids(lead)
-	return util.filter_words(cache.get("wi", project_key()) or {}, lead)
+	local data = cache.get("wi", project_key())
+	if not data then
+		warm_once("wi", function()
+			require("ado.boards").ensure_wiids(function() end)
+		end)
+		data = {}
+	end
+	return util.filter_words(data, lead)
 end
 
---- Pull request IDs from the most recent :AdoPullRequestList.
+--- Pull request IDs of active PRs (warms the cache on miss).
 function M.prids(lead)
-	return util.filter_words(cache.get("prs", project_key()) or {}, lead)
+	local data = cache.get("prs", project_key())
+	if not data then
+		warm_once("prs", function()
+			require("ado.repos").ensure_pr_list(function() end)
+		end)
+		data = {}
+	end
+	return util.filter_words(data, lead)
 end
 
 return M

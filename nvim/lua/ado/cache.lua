@@ -9,7 +9,8 @@ local ttls = {
 	branches = 120,
 	commits = 30,
 	wi = 300,
-	prs = 60,
+	prs = 300,
+	pipeparams = 300,
 	types = 3600,
 	me = 3600,
 }

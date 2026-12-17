@@ -66,6 +66,60 @@ function M.cmd_list(args)
 	})
 end
 
+--- Cached work item IDs from the default query; fetches when stale.
+--- Used to warm completion for :AdoWorkItemShow & friends on a cache miss.
+---@param cb fun(ids: string[]|nil)
+function M.ensure_wiids(cb)
+	local data = cache.get("wi", project_key())
+	if data then
+		cb(data)
+		return
+	end
+	if not client.context().project then
+		cb(nil)
+		return
+	end
+	client.run({ "boards", "query", "--wiql", default_wiql() }, {
+		on_success = function(items)
+			local ids = {}
+			for _, it in ipairs(items or {}) do
+				ids[#ids + 1] = tostring(it.id)
+			end
+			cache.set("wi", project_key(), ids)
+			cb(ids)
+		end,
+		on_error = function()
+			cb(nil)
+		end,
+	})
+end
+
+--- Work item discussion comments (best effort). The azure-devops extension
+--- exposes the wit "comments" resource; it needs an explicit preview api-version.
+---@param id string|integer work item id
+---@param cb fun(comments: table[]|nil, err: string|nil)
+function M.ensure_discussions(id, cb)
+	local ctx = client.context()
+	if not ctx.project then
+		cb(nil, "no project context")
+		return
+	end
+	client.run({
+		"devops", "invoke", "--area", "wit", "--resource", "comments",
+		"--route-parameters", "project=" .. ctx.project, "workItemId=" .. tostring(id),
+		"--api-version", "7.1-preview",
+	}, {
+		no_project = true, -- invoke takes --org but not --project
+		on_success = function(data)
+			local comments = type(data) == "table" and data.comments or {}
+			cb(comments)
+		end,
+		on_error = function(msg)
+			cb(nil, msg)
+		end,
+	})
+end
+
 --- :AdoWorkItemShow <id>
 function M.cmd_show(args)
 	if #args == 0 or not args[1]:match("^%d+$") then
@@ -73,70 +127,119 @@ function M.cmd_show(args)
 		return
 	end
 	local id = args[1]
+	-- Fetch the work item and its discussion in parallel; render once both land.
+	local wi, comments, comments_err
+	local got_wi, got_disc, failed = false, false, false
+	local function maybe_render()
+		if failed then
+			return
+		end
+		if got_wi and got_disc then
+			M.render_show(id, wi, comments, comments_err)
+		end
+	end
 	client.run({ "boards", "work-item", "show", "--id", id }, {
 		no_project = true, -- work-item commands take --org but not --project
-		on_success = function(wi)
-			if type(wi) ~= "table" then
+		on_success = function(w)
+			if type(w) ~= "table" then
 				vim.notify("ado: unexpected work item payload", vim.log.levels.ERROR)
+				failed = true
 				return
 			end
-			local fields = wi.fields or {}
-			local lines = {}
-			lines[#lines + 1] = string.format("Work item #%s  [%s]  %s",
-				tostring(wi.id or id),
-				tostring(fields["System.WorkItemType"] or "?"),
-				tostring(fields["System.Title"] or ""))
-			lines[#lines + 1] = string.rep("─", math.min(72, vim.o.columns - 4))
-
-			local seen = {}
-			local order = {
-				"System.State",
-				"System.Reason",
-				"System.AssignedTo",
-				"System.AreaPath",
-				"System.IterationPath",
-				"System.Tags",
-				"System.ChangedDate",
-			}
-			local function add_field(key)
-				local value = fields[key]
-				if value == nil then
-					return
-				end
-				seen[key] = true
-				local s = util.field_text(value):gsub("%s+", " ")
-				if s == "" then
-					return
-				end
-				lines[#lines + 1] = string.format("%-14s %s", key:gsub("^System%.", "") .. ":", util.truncate(s, 110))
-			end
-			for _, key in ipairs(order) do
-				add_field(key)
-			end
-			local keys = {}
-			for k in pairs(fields) do
-				keys[#keys + 1] = k
-			end
-			table.sort(keys)
-			for _, k in ipairs(keys) do
-				if not seen[k] and not k:match("History") then
-					add_field(k)
-				end
-			end
-			lines[#lines + 1] = ""
-			lines[#lines + 1] = "q: close · o/<CR>: open in browser"
-			local url = M.workitem_url(wi.id or id)
-			ui.float("Work item #" .. tostring(wi.id or id), lines, {
-				keymaps = {
-					o = function()
-						vim.ui.open(url)
-					end,
-					["<CR>"] = function()
-						vim.ui.open(url)
-					end,
-				},
-			})
+			wi = w
+			got_wi = true
+			maybe_render()
 		end,
+		on_error = function(msg)
+			vim.notify(msg, vim.log.levels.ERROR)
+			failed = true
+		end,
+	})
+	M.ensure_discussions(id, function(c, err)
+		comments, comments_err = c, err
+		got_disc = true
+		maybe_render()
+	end)
+end
+
+--- Render the work item float, including the discussion section.
+function M.render_show(id, wi, comments, comments_err)
+	local fields = wi.fields or {}
+	local lines = {}
+	lines[#lines + 1] = string.format("Work item #%s  [%s]  %s",
+		tostring(wi.id or id),
+		tostring(fields["System.WorkItemType"] or "?"),
+		tostring(fields["System.Title"] or ""))
+	lines[#lines + 1] = string.rep("─", math.min(72, vim.o.columns - 4))
+
+	local seen = {}
+	local order = {
+		"System.State",
+		"System.Reason",
+		"System.AssignedTo",
+		"System.AreaPath",
+		"System.IterationPath",
+		"System.Tags",
+		"System.ChangedDate",
+	}
+	local function add_field(key)
+		local value = fields[key]
+		if value == nil then
+			return
+		end
+		seen[key] = true
+		local s = util.field_text(value):gsub("%s+", " ")
+		if s == "" then
+			return
+		end
+		lines[#lines + 1] = string.format("%-14s %s", key:gsub("^System%.", "") .. ":", util.truncate(s, 110))
+	end
+	for _, key in ipairs(order) do
+		add_field(key)
+	end
+	local keys = {}
+	for k in pairs(fields) do
+		keys[#keys + 1] = k
+	end
+	table.sort(keys)
+	for _, k in ipairs(keys) do
+		if not seen[k] and not k:match("History") then
+			add_field(k)
+		end
+	end
+
+	-- Discussion
+	lines[#lines + 1] = ""
+	if comments_err then
+		lines[#lines + 1] = "Discussion: unavailable (" .. util.truncate(comments_err, 80) .. ")"
+	elseif not comments or #comments == 0 then
+		lines[#lines + 1] = "Discussion: (none)"
+	else
+		table.sort(comments, function(a, b)
+			return tostring(a.createdDate or "") < tostring(b.createdDate or "")
+		end)
+		lines[#lines + 1] = string.format("Discussion (%d):", #comments)
+		for _, c in ipairs(comments) do
+			local author = c.createdBy or {}
+			local who = author.displayName or author.uniqueName or "?"
+			local when = tostring(c.createdDate or ""):gsub("T", " "):sub(1, 16)
+			local text = util.strip_html(c.text):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+			lines[#lines + 1] = string.format("  %s · %s: %s", who, when, text)
+		end
+	end
+
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "q: close · o/<CR>: open in browser"
+	local url = M.workitem_url(wi.id or id)
+	ui.float("Work item #" .. tostring(wi.id or id), lines, {
+		keymaps = {
+			o = function()
+				vim.ui.open(url)
+			end,
+			["<CR>"] = function()
+				vim.ui.open(url)
+			end,
+		},
 	})
 end
 

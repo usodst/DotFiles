@@ -28,6 +28,33 @@ function M.ensure_list(cb)
 	})
 end
 
+--- Cached active pull request IDs for the current project; fetches when stale.
+--- Used to warm completion for :AdoPullRequestShow & friends on a cache miss.
+---@param cb fun(ids: string[]|nil)
+function M.ensure_pr_list(cb)
+	local data = cache.get("prs", project_key())
+	if data then
+		cb(data)
+		return
+	end
+	if not client.context().project then
+		cb(nil)
+		return
+	end
+	client.run({ "repos", "pr", "list", "--status", "active", "--top", "100" }, {
+		on_success = function(prs)
+			local ids = vim.tbl_map(function(pr)
+				return tostring(pr.pullRequestId)
+			end, prs or {})
+			cache.set("prs", project_key(), ids)
+			cb(ids)
+		end,
+		on_error = function()
+			cb(nil)
+		end,
+	})
+end
+
 --- The signed-in user's email/UPN (for --mine style filtering).
 function M.my_email(cb)
 	local data = cache.get("me", "*")
