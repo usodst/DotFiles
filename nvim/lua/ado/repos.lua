@@ -191,11 +191,26 @@ function M.cmd_pr_list(args)
 					items[#items + 1] = { text = pr_line(pr), pr = pr }
 				end
 				ui.pick({
-					prompt = "Pull requests  (CR: open in browser)",
+					prompt = "Pull requests  (CR: details · C-o: open in browser)",
 					items = items,
 					on_choice = function(item)
-						vim.ui.open(M.pr_url(item.pr))
+						-- re-fetch the authoritative PR (like :AdoPullRequestShow), then render
+						client.run({ "repos", "pr", "show", "--id", tostring(item.pr.pullRequestId) }, {
+							no_project = true, -- pr show takes --org but not --project
+							on_success = function(pr)
+								if type(pr) ~= "table" then
+									vim.notify("ado: unexpected pull request payload", vim.log.levels.ERROR)
+									return
+								end
+								M.render_pr(pr)
+							end,
+						})
 					end,
+					actions = {
+						["<C-o>"] = function(item)
+							vim.ui.open(M.pr_url(item.pr))
+						end,
+					},
 				})
 			end
 
@@ -222,6 +237,37 @@ function M.cmd_pr_list(args)
 	})
 end
 
+--- Render the pull request details float.
+function M.render_pr(pr)
+	local creator = pr.createdBy or {}
+	local lines = {}
+	lines[#lines + 1] = string.format("#%s  [%s]  %s",
+		tostring(pr.pullRequestId), tostring(pr.status or "?"), tostring(pr.title or ""))
+	lines[#lines + 1] = string.rep("─", math.min(72, vim.o.columns - 4))
+	lines[#lines + 1] = "Creator:     " .. tostring(creator.displayName or creator.uniqueName or "?")
+	lines[#lines + 1] = "Source:      " .. tostring(pr.sourceRefName or "?")
+	lines[#lines + 1] = "Target:      " .. tostring(pr.targetRefName or "?")
+	if type(pr.repository) == "table" and pr.repository.name then
+		lines[#lines + 1] = "Repository:  " .. pr.repository.name
+	end
+	if pr.description and pr.description ~= "" then
+		lines[#lines + 1] = "Description: " .. util.truncate(util.field_text(pr.description):gsub("%s+", " "), 200)
+	end
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "q: close · o/<CR>: open in browser"
+	local url = M.pr_url(pr)
+	ui.float("Pull request #" .. tostring(pr.pullRequestId), lines, {
+		keymaps = {
+			o = function()
+				vim.ui.open(url)
+			end,
+			["<CR>"] = function()
+				vim.ui.open(url)
+			end,
+		},
+	})
+end
+
 --- :AdoPullRequestShow <id>
 function M.cmd_pr_show(args)
 	if #args == 0 or not args[1]:match("^%d+$") then
@@ -236,33 +282,7 @@ function M.cmd_pr_show(args)
 				vim.notify("ado: unexpected pull request payload", vim.log.levels.ERROR)
 				return
 			end
-			local creator = pr.createdBy or {}
-			local lines = {}
-			lines[#lines + 1] = string.format("#%s  [%s]  %s",
-				tostring(pr.pullRequestId), tostring(pr.status or "?"), tostring(pr.title or ""))
-			lines[#lines + 1] = string.rep("─", math.min(72, vim.o.columns - 4))
-			lines[#lines + 1] = "Creator:     " .. tostring(creator.displayName or creator.uniqueName or "?")
-			lines[#lines + 1] = "Source:      " .. tostring(pr.sourceRefName or "?")
-			lines[#lines + 1] = "Target:      " .. tostring(pr.targetRefName or "?")
-			if type(pr.repository) == "table" and pr.repository.name then
-				lines[#lines + 1] = "Repository:  " .. pr.repository.name
-			end
-			if pr.description and pr.description ~= "" then
-				lines[#lines + 1] = "Description: " .. util.truncate(util.field_text(pr.description):gsub("%s+", " "), 200)
-			end
-			lines[#lines + 1] = ""
-			lines[#lines + 1] = "q: close · o/<CR>: open in browser"
-			local url = M.pr_url(pr)
-			ui.float("Pull request #" .. tostring(pr.pullRequestId), lines, {
-				keymaps = {
-					o = function()
-						vim.ui.open(url)
-					end,
-					["<CR>"] = function()
-						vim.ui.open(url)
-					end,
-				},
-			})
+			M.render_pr(pr)
 		end,
 	})
 end

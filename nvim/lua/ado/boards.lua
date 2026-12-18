@@ -41,27 +41,38 @@ function M.cmd_list(args)
 		on_success = function(items)
 			items = items or {}
 			local ids = {}
-			local qf_items = {}
+			local list_items = {}
 			for _, it in ipairs(items) do
 				ids[#ids + 1] = tostring(it.id)
 				local fields = it.fields or {}
 				local assigned = util.field_text(fields["System.AssignedTo"])
-				qf_items[#qf_items + 1] = {
+				list_items[#list_items + 1] = {
 					text = string.format("#%-7s [%s] %s — %s%s",
 						tostring(it.id),
 						tostring(fields["System.WorkItemType"] or "?"),
 						tostring(fields["System.State"] or "?"),
 						util.truncate(util.field_text(fields["System.Title"]), 80),
 						(assigned ~= "") and ("  (" .. assigned .. ")") or ""),
+					id = tostring(it.id),
 				}
 			end
 			cache.set("wi", project_key(), ids)
-			if #qf_items == 0 then
+			if #list_items == 0 then
 				vim.notify("ado: no work items match the query", vim.log.levels.WARN)
 				return
 			end
-			vim.notify(string.format("ado: %d work item(s)", #qf_items), vim.log.levels.INFO)
-			ui.quickfix("ADO work items", qf_items)
+			ui.pick({
+				prompt = "Work items  (CR: details · C-o: open in browser)",
+				items = list_items,
+				on_choice = function(item)
+					M.cmd_show({ item.id })
+				end,
+				actions = {
+					["<C-o>"] = function(item)
+						vim.ui.open(M.workitem_url(item.id))
+					end,
+				},
+			})
 		end,
 	})
 end
