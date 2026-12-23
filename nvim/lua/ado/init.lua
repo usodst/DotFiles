@@ -152,8 +152,11 @@ local HELP_LINES = {
 	"  :AdoPullRequestList [--mine] [--repo <name>] [--status <s>] [--top <n>]",
 	"                                    (CR: PR details, C-o: web)",
 	"  :AdoPullRequestShow <id>            PR details",
+	"  :AdoPullRequestCreate [src] [tgt] [--repo <n>] [--draft] [--auto-complete]",
+	"                                    (prompts: source/target branch, title, description, confirm)",
 	"  :AdoPullRequestCheckout <id>        check out a PR's source branch (run in the repo)",
 	"  :AdoPullRequestVote <id>            vote on a PR",
+	"  :AdoPullRequestComplete <id>        complete/merge a PR (prompts: squash, delete branch, confirm)",
 	"  :AdoBranches [repo]                 browse branches (CR: copy name)",
 	"",
 	"Context resolution: vim.g.ado_org/ado_project > Azure DevOps git remote > az CLI defaults > :AdoConfigure state.",
@@ -209,8 +212,10 @@ function M.setup()
 	def("AdoRepos", repos.cmd_repos, { desc = "ado: browse repositories" })
 	def("AdoPullRequestList", repos.cmd_pr_list, { desc = "ado: list pull requests" })
 	def("AdoPullRequestShow", repos.cmd_pr_show, { complete = complete_prids, desc = "ado: show pull request" })
+	def("AdoPullRequestCreate", repos.cmd_pr_create, { desc = "ado: create pull request" })
 	def("AdoPullRequestCheckout", repos.cmd_pr_checkout, { complete = complete_prids, desc = "ado: checkout PR source branch" })
 	def("AdoPullRequestVote", repos.cmd_pr_vote, { complete = complete_prids, desc = "ado: vote on pull request" })
+	def("AdoPullRequestComplete", repos.cmd_pr_complete, { complete = complete_prids, desc = "ado: complete/merge pull request" })
 	def("AdoBranches", repos.cmd_branches, { complete = complete_repos, desc = "ado: browse branches" })
 
 	if vim.fn.executable("az") ~= 1 then

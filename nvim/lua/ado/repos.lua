@@ -324,6 +324,316 @@ function M.cmd_pr_vote(args)
 	end)
 end
 
+local function strip_refs(branch)
+	return tostring(branch or ""):gsub("^refs/heads/", "")
+end
+
+--- Final confirmation gate before a pull request is created: shows the repo,
+--- source/target branches, title, description and flags. y/<CR> creates it,
+--- n re-enters the prompts, q/<Esc> cancels.
+local function confirm_and_create(repo_name, source, target, title, description, draft, auto_complete)
+	local lines = {}
+	lines[#lines + 1] = "Repository:  " .. repo_name
+	lines[#lines + 1] = "Source:      " .. source
+	lines[#lines + 1] = "Target:      " .. target
+	lines[#lines + 1] = "Title:       " .. title
+	if description ~= "" then
+		lines[#lines + 1] = "Description: " .. description
+	end
+	lines[#lines + 1] = "Draft:         " .. (draft and "yes" or "no")
+	lines[#lines + 1] = "Auto-complete: " .. (auto_complete and "yes" or "no")
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "y/CR: create PR · n: re-enter fields · q/Esc: cancel"
+
+	local win
+	local function close()
+		if win and vim.api.nvim_win_is_valid(win) then
+			vim.api.nvim_win_close(win, true)
+		end
+	end
+	_, win = ui.float("Confirm pull request", lines, {
+		keymaps = {
+			["y"] = function()
+				close()
+				M.create(repo_name, source, target, title, description, draft, auto_complete)
+			end,
+			["<CR>"] = function()
+				close()
+				M.create(repo_name, source, target, title, description, draft, auto_complete)
+			end,
+			["n"] = function()
+				close()
+				M.prompt_create(repo_name, source, target, draft, auto_complete)
+			end,
+		},
+	})
+end
+
+--- Prompt for title/description (branches are already chosen), then confirm.
+function M.prompt_create(repo_name, source, target, draft, auto_complete)
+	local git = require("ado.git")
+	local default_title = git.commit_subject("HEAD") or ""
+	vim.ui.input({ prompt = "Title: ", default = default_title }, function(title)
+		if title == nil then
+			return
+		end
+		title = title:gsub("^%s+", ""):gsub("%s+$", "")
+		if title == "" then
+			vim.notify("ado: title is required", vim.log.levels.WARN)
+			return
+		end
+		vim.ui.input({ prompt = "Description (empty to skip): " }, function(description)
+			if description == nil then
+				return
+			end
+			confirm_and_create(repo_name, source, target, title, description, draft, auto_complete)
+		end)
+	end)
+end
+
+--- Prompt for source/target branches (defaults: current branch, repo default
+--- branch), then title/description, then confirm.
+function M.create_interactive(repo_name, source_arg, target_arg, draft, auto_complete)
+	local git = require("ado.git")
+	local current = git.current_branch()
+	if current == nil or current == "HEAD" then
+		current = nil
+	end
+	vim.ui.input({ prompt = "Source branch: ", default = source_arg or current or "" }, function(source)
+		if source == nil then
+			return
+		end
+		source = source:gsub("^%s+", ""):gsub("%s+$", "")
+		if source == "" then
+			vim.notify("ado: source branch is required", vim.log.levels.WARN)
+			return
+		end
+		M.ensure_list(function(list)
+			local default_target = target_arg or ""
+			if default_target == "" then
+				for _, r in ipairs(list) do
+					if r.name == repo_name then
+						default_target = strip_refs(r.defaultBranch)
+						break
+					end
+				end
+			end
+			vim.ui.input({ prompt = "Target branch: ", default = default_target }, function(target)
+				if target == nil then
+					return
+				end
+				target = target:gsub("^%s+", ""):gsub("%s+$", "")
+				if target == "" then
+					vim.notify("ado: target branch is required", vim.log.levels.WARN)
+					return
+				end
+				M.prompt_create(repo_name, source, target, draft, auto_complete)
+			end)
+		end)
+	end)
+end
+
+--- Create a pull request for a resolved repository.
+function M.create(repo_name, source, target, title, description, draft, auto_complete)
+	local az_args = {
+		"repos", "pr", "create",
+		"--repository", repo_name,
+		"--source-branch", source,
+		"--target-branch", target,
+		"--title", title,
+	}
+	if description ~= "" then
+		az_args[#az_args + 1] = "--description"
+		az_args[#az_args + 1] = description
+	end
+	if draft then
+		az_args[#az_args + 1] = "--draft"
+		az_args[#az_args + 1] = "true"
+	end
+	if auto_complete then
+		az_args[#az_args + 1] = "--auto-complete"
+		az_args[#az_args + 1] = "true"
+	end
+	client.run(az_args, {
+		on_success = function(pr)
+			if type(pr) ~= "table" then
+				vim.notify("ado: unexpected pull request payload", vim.log.levels.ERROR)
+				return
+			end
+			cache.invalidate("prs")
+			vim.notify("ado: created PR #" .. tostring(pr.pullRequestId), vim.log.levels.INFO)
+			M.render_pr(pr)
+		end,
+	})
+end
+
+--- :AdoPullRequestCreate [source] [target] [--repo <name>] [--draft] [--auto-complete]
+function M.cmd_pr_create(args)
+	if not client.ensure_context({ "project" }) then
+		return
+	end
+	local opts = { draft = false, auto_complete = false, repo = nil, positional = {} }
+	local i = 1
+	while i <= #args do
+		local a = args[i]
+		if a == "--draft" then
+			opts.draft = true
+		elseif a == "--auto-complete" then
+			opts.auto_complete = true
+		elseif a == "--repo" then
+			i = i + 1
+			opts.repo = args[i]
+		elseif a:match("^%-%-repo=") then
+			opts.repo = a:match("^%-%-repo=(.*)$")
+		else
+			opts.positional[#opts.positional + 1] = a
+		end
+		i = i + 1
+	end
+	local source_arg, target_arg = opts.positional[1], opts.positional[2]
+
+	local function with_repo(repo_name)
+		M.create_interactive(repo_name, source_arg, target_arg, opts.draft, opts.auto_complete)
+	end
+
+	if opts.repo then
+		with_repo(opts.repo)
+		return
+	end
+	local ctx = client.context()
+	if ctx.repo then
+		with_repo(ctx.repo)
+		return
+	end
+	M.ensure_list(function(list)
+		if #list == 0 then
+			vim.notify("ado: no repositories in this project", vim.log.levels.WARN)
+			return
+		end
+		if #list == 1 then
+			with_repo(list[1].name)
+			return
+		end
+		local items = {}
+		for _, r in ipairs(list) do
+			items[#items + 1] = { text = r.name, repo = r }
+		end
+		ui.pick({
+			prompt = "Repository?",
+			items = items,
+			on_choice = function(item)
+				with_repo(item.repo.name)
+			end,
+		})
+	end)
+end
+
+--- Final confirmation gate before a pull request is completed.
+local function confirm_complete(pr, squash, delete_branch, msg)
+	local lines = {}
+	lines[#lines + 1] = string.format("#%s  %s", tostring(pr.pullRequestId), tostring(pr.title or ""))
+	lines[#lines + 1] = "Source:  " .. strip_refs(pr.sourceRefName)
+	lines[#lines + 1] = "Target:  " .. strip_refs(pr.targetRefName)
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "Squash:               " .. (squash and "yes" or "no")
+	lines[#lines + 1] = "Delete source branch: " .. (delete_branch and "yes" or "no")
+	if msg ~= "" then
+		lines[#lines + 1] = "Merge message:        " .. msg
+	end
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "y/CR: complete PR · n: re-enter options · q/Esc: cancel"
+
+	local win
+	local function close()
+		if win and vim.api.nvim_win_is_valid(win) then
+			vim.api.nvim_win_close(win, true)
+		end
+	end
+	_, win = ui.float("Complete pull request #" .. tostring(pr.pullRequestId), lines, {
+		keymaps = {
+			["y"] = function()
+				close()
+				M.complete(pr, squash, delete_branch, msg)
+			end,
+			["<CR>"] = function()
+				close()
+				M.complete(pr, squash, delete_branch, msg)
+			end,
+			["n"] = function()
+				close()
+				M.prompt_complete(pr)
+			end,
+		},
+	})
+end
+
+--- Prompt for merge options (squash, delete source branch, merge message),
+--- then confirm before completing.
+function M.prompt_complete(pr)
+	vim.ui.select({ "yes", "no" }, { prompt = "Squash merge commits?" }, function(squash_choice)
+		if squash_choice == nil then
+			return
+		end
+		local squash = squash_choice == "yes"
+		vim.ui.select({ "yes", "no" }, { prompt = "Delete source branch after completion?" }, function(del_choice)
+			if del_choice == nil then
+				return
+			end
+			local delete_branch = del_choice == "yes"
+			vim.ui.input({ prompt = "Merge commit message (empty to skip): " }, function(msg)
+				if msg == nil then
+					return
+				end
+				confirm_complete(pr, squash, delete_branch, msg)
+			end)
+		end)
+	end)
+end
+
+--- Complete (merge) a resolved pull request.
+function M.complete(pr, squash, delete_branch, msg)
+	local id = tostring(pr.pullRequestId)
+	local az_args = { "repos", "pr", "update", "--id", id, "--status", "completed" }
+	if squash then
+		az_args[#az_args + 1] = "--squash"
+		az_args[#az_args + 1] = "true"
+	end
+	if delete_branch then
+		az_args[#az_args + 1] = "--delete-source-branch"
+		az_args[#az_args + 1] = "true"
+	end
+	if msg ~= "" then
+		az_args[#az_args + 1] = "--merge-commit-message"
+		az_args[#az_args + 1] = msg
+	end
+	client.run(az_args, {
+		no_project = true, -- pr update takes --org but not --project
+		on_success = function()
+			cache.invalidate("prs")
+			vim.notify("ado: completing PR #" .. id .. "…", vim.log.levels.INFO)
+		end,
+	})
+end
+
+--- :AdoPullRequestComplete <id>
+function M.cmd_pr_complete(args)
+	if #args == 0 or not args[1]:match("^%d+$") then
+		vim.notify("usage: :AdoPullRequestComplete <id>", vim.log.levels.WARN)
+		return
+	end
+	local id = args[1]
+	client.run({ "repos", "pr", "show", "--id", id }, {
+		no_project = true, -- pr show takes --org but not --project
+		on_success = function(pr)
+			if type(pr) ~= "table" then
+				vim.notify("ado: unexpected pull request payload", vim.log.levels.ERROR)
+				return
+			end
+			M.prompt_complete(pr)
+		end,
+	})
+end
+
 --- :AdoBranches [repo]
 function M.cmd_branches(args)
 	if not client.ensure_context({ "project" }) then
