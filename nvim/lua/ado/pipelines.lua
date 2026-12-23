@@ -586,14 +586,26 @@ function M.show(p)
 				lines[#lines + 1] = "(no runs yet)"
 			end
 			lines[#lines + 1] = ""
-			lines[#lines + 1] = "q: close · <CR>: open run in browser"
-			ui.float("Pipeline " .. tostring(p.name or ""), lines, {
+			lines[#lines + 1] = "q: close · <CR>: open run in browser · C-r: run pipeline"
+			local win
+			local function close()
+				if win and vim.api.nvim_win_is_valid(win) then
+					vim.api.nvim_win_close(win, true)
+				end
+			end
+			_, win = ui.float("Pipeline " .. tostring(p.name or ""), lines, {
 				on_line = function(lnum)
 					local id = build_ids[lnum]
 					if id then
 						vim.ui.open(M.build_url({ id = id }))
 					end
 				end,
+				keymaps = {
+					["<C-r>"] = function()
+						close()
+						M.run_interactive(p, nil)
+					end,
+				},
 			})
 		end,
 	})

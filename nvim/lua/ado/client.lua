@@ -152,6 +152,9 @@ end
 
 local function decode_output(s)
 	s = s:gsub("^%s+", ""):gsub("%s+$", "")
+	-- the azure-devops extension prints WARNING lines to stdout outside ADO
+	-- git repos; drop them so the JSON payload still parses
+	s = s:gsub("^[ \t]*WARNING[^\n]*\n", ""):gsub("^[ \t]+$", "")
 	if s == "" then
 		return {}
 	end

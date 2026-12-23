@@ -141,7 +141,7 @@ local HELP_LINES = {
 	"",
 	"Boards",
 	"  :AdoWorkItemList [wiql]        list work items (CR: details, C-o: web; default: assigned to me, open)",
-	"  :AdoWorkItemShow <id>           work item details + discussion",
+	"  :AdoWorkItemShow <id>           web-style work item view (3-column layout)",
 	"  :AdoWorkItemCreate              create a work item (type → title → description)",
 	"  :AdoWorkItemUpdate <id>         update state / assigned-to / title",
 	"  :AdoWorkItemComment <id> [text] add a discussion comment",
@@ -174,6 +174,12 @@ function M.setup()
 	vim.cmd("hi default link AdoFail DiagnosticError")
 	vim.cmd("hi default link AdoWarn DiagnosticWarn")
 	vim.cmd("hi default link AdoMuted Comment")
+	-- Web-form-style work item view (ado/form.lua layout)
+	vim.cmd("hi default link AdoSection Title")
+	vim.cmd("hi default link AdoRule WinSeparator")
+	vim.cmd("hi default link AdoChip Type")
+	vim.cmd("hi default link AdoLink DiagnosticInfo")
+	vim.cmd("hi default AdoBold gui=bold cterm=bold")
 
 	-- Global
 	def("AdoLogin", cmd_login, { desc = "ado: sign in (az login)" })

@@ -64,7 +64,7 @@ end
 --- Centered floating scratch window.
 ---@param title string|nil
 ---@param lines string[]
----@param opts? { on_line?: fun(lnum: integer, close: fun()), keymaps?: table<string, fun()>, extmarks?: table[], width?: integer, min_height?: integer }
+---@param opts? { on_line?: fun(lnum: integer, close: fun()), keymaps?: table<string, fun()>, extmarks?: table[], width?: integer, min_height?: integer, wrap?: boolean }
 ---@return integer bufnr, integer winid
 function M.float(title, lines, opts)
 	opts = opts or {}
@@ -88,6 +88,9 @@ function M.float(title, lines, opts)
 		title = title and (" " .. title .. " ") or nil,
 		title_pos = "center",
 	})
+	if opts.wrap == false then
+		vim.wo[win].wrap = false
+	end
 
 	local function close()
 		if vim.api.nvim_win_is_valid(win) then
@@ -106,10 +109,14 @@ function M.float(title, lines, opts)
 		vim.keymap.set("n", key, fn, { buffer = buf, nowait = true })
 	end
 	for _, m in ipairs(opts.extmarks or {}) do
-		vim.api.nvim_buf_set_extmark(buf, ns, m.row - 1, m.col, {
-			end_col = m.col + m.len,
-			hl_group = m.group,
-		})
+		if m.row >= 1 and m.row <= #lines then
+			local line = vim.api.nvim_buf_get_lines(buf, m.row - 1, m.row, false)[1] or ""
+			local col = math.max(0, math.min(m.col, #line))
+			vim.api.nvim_buf_set_extmark(buf, ns, m.row - 1, col, {
+				end_col = math.min(m.col + m.len, #line),
+				hl_group = m.group,
+			})
+		end
 	end
 
 	return buf, win

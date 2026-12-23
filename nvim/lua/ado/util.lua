@@ -1,6 +1,21 @@
 -- Shared helpers for the ado (Azure DevOps) integration.
 local M = {}
 
+-- Inline HTML tags: their closing tags vanish instead of becoming newlines.
+local INLINE_TAGS = {
+	b = true,
+	strong = true,
+	i = true,
+	em = true,
+	a = true,
+	span = true,
+	code = true,
+	font = true,
+	u = true,
+	s = true,
+	small = true,
+}
+
 --- Split a user-command argument string into arguments, honoring "quoted
 --- sections" and backslash escapes. Neovim inserts completion words verbatim
 --- into the command line, so completion words containing spaces are quoted by
@@ -183,16 +198,26 @@ end
 
 --- Strip HTML markup from a string and decode common entities. Work item
 --- discussion comments arrive with format "html"; <br>/closing block tags
---- become newlines, everything else is dropped.
+--- become newlines, everything else is dropped. With opts.bold, <b>/<strong>
+--- spans are wrapped in ^A/^B sentinels for the renderer to highlight.
 ---@param s any
+---@param opts? { bold?: boolean }
 ---@return string
-function M.strip_html(s)
+function M.strip_html(s, opts)
 	if s == nil then
 		return ""
 	end
 	s = tostring(s)
+	if opts and opts.bold then
+		s = s:gsub("<%s*[bB]%s*>", "\1")
+		s = s:gsub("<%s*[sS]%s*[tT]%s*[rR]%s*[oO]%s*[nN]%s*>", "\1")
+		s = s:gsub("</%s*[bB]%s*>", "\2")
+		s = s:gsub("</%s*[sS]%s*[tT]%s*[rR]%s*[oO]%s*[nN]%s*>", "\2")
+	end
 	s = s:gsub("<%s*br%s*/?%s*>", "\n")
-	s = s:gsub("</%s*[a-zA-Z][^<>]*>", "\n")
+	s = s:gsub("</%s*([a-zA-Z][a-zA-Z0-9]*)%s*>", function(name)
+		return INLINE_TAGS[name:lower()] and "" or "\n"
+	end)
 	s = s:gsub("<[^<>]*>", "")
 	local named = {
 		["&lt;"] = "<",
@@ -218,6 +243,124 @@ function M.strip_html(s)
 	-- &amp; last so "&amp;lt;" decodes to "&lt;" and not "<"
 	s = s:gsub("&amp;", "&")
 	return s
+end
+
+--- Collect identity GUID → display name pairs from ADO mention markup:
+--- <a … data-vss-mention="version:2.0,GUID">@Name</a>.
+---@param s string|nil
+---@param map table<string, string> (mutated)
+function M.collect_mentions(s, map)
+	for guid, name in tostring(s or ""):gmatch('data%-vss%-mention="[^"]*,([0-9a-fA-F][0-9a-fA-F-]*)"%s*>%s*@?([^<]+)<') do
+		local n = name:gsub("^%s+", ""):gsub("%s+$", "")
+		if n ~= "" then
+			map[guid:lower()] = n
+		end
+	end
+end
+
+--- Resolve text-format mention markers ("@<guid>") against a map collected
+--- from the same work item's HTML anchors. Unresolved GUIDs fall back to a
+--- truncated GUID so the mention is never silently swallowed.
+---@param s string|nil
+---@param map table<string, string>|nil
+---@return string
+function M.expand_mentions(s, map)
+	s = tostring(s or "")
+	if not map then
+		return s
+	end
+	return (s:gsub("@<([0-9a-fA-F-]+)>", function(guid)
+		local name = map[guid:lower()]
+		if name then
+			return "@" .. name
+		end
+		return "@" .. guid:sub(1, 8)
+	end))
+end
+
+--- Offset (seconds) between the local timezone and UTC, derived from "now".
+local function utc_offset()
+	local now = os.time()
+	return os.time(os.date("*t", now)) - os.time(os.date("!*t", now))
+end
+
+--- Epoch seconds for a UTC wall-clock struct (e.g. from an ISO timestamp).
+---@param t table os.date()-style struct with isdst=false
+---@return integer
+function M.utc_epoch(t)
+	return os.time(t) + utc_offset()
+end
+
+--- Humanize an ISO-8601 timestamp relative to now: "3h ago", "Yesterday",
+--- "Dec 1", … (the web form's "Updated by …: 3h ago" style).
+---@param s string|nil
+---@return string
+function M.rel_time(s)
+	if s == nil or s == "" then
+		return ""
+	end
+	s = tostring(s)
+	local y, mo, d, h, mi = s:match("^(%d+)%-(%d+)%-(%d+)[Tt](%d+):(%d+)")
+	if not y then
+		return s
+	end
+	local t = {
+		year = tonumber(y),
+		month = tonumber(mo),
+		day = tonumber(d),
+		hour = tonumber(h or 0),
+		min = tonumber(mi or 0),
+		sec = 0,
+		isdst = false,
+	}
+	local epoch = M.utc_epoch(t)
+	local diff = os.time() - epoch
+	if diff < 60 then
+		return "just now"
+	end
+	if diff < 3600 then
+		return math.floor(diff / 60) .. "m ago"
+	end
+	if diff < 86400 then
+		return math.floor(diff / 3600) .. "h ago"
+	end
+	local dt = os.date("*t", epoch)
+	if dt.year == tonumber(y) and tonumber(y) == os.date("*t").year then
+		return os.date("%b", epoch) .. " " .. dt.day
+	end
+	return os.date("%b", epoch) .. " " .. dt.day .. " " .. dt.year
+end
+
+local STATE_HL = {
+	["new"] = "DiagnosticInfo",
+	["in progress"] = "DiagnosticInfo",
+	["active"] = "DiagnosticInfo",
+	["committed"] = "DiagnosticInfo",
+	["resolved"] = "AdoPass",
+	["done"] = "AdoPass",
+	["approved"] = "AdoPass",
+	["validated"] = "AdoPass",
+	["closed"] = "AdoMuted",
+	["removed"] = "AdoFail",
+}
+
+--- Highlight group for a work item state name (the colored dot in the form).
+---@param state string|nil
+---@return string
+function M.state_hl(state)
+	return STATE_HL[tostring(state or ""):lower()] or "AdoMuted"
+end
+
+--- Initials for an identity display name ("Alex Egana <x@y>" → "AE").
+---@param name string|nil
+---@return string
+function M.initials(name)
+	name = tostring(name or ""):gsub("<[^<>]*>", "")
+	local parts = {}
+	for word in name:gmatch("%a+") do
+		parts[#parts + 1] = word:sub(1, 1):upper()
+	end
+	return table.concat(parts, ""):sub(1, 2)
 end
 
 --- Split a string on a plain separator (no magic/pattern characters).
