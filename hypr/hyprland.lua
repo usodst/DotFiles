@@ -360,6 +360,31 @@ hl.bind("XF86AudioPrev", hl.dsp.exec_cmd("playerctl previous"), { locked = true 
 -- Screenshots
 hl.bind("Print", hl.dsp.exec_cmd('grim -g "$(slurp -d)" - | wl-copy'))
 
+-- Transcription (toggle: press once to start, press again to stop)
+-- Uses toggle instead of push-to-talk (press + release bind) because Hyprland
+-- drops release-bind events on fast key taps, leaving recordings stuck on.
+-- See https://github.com/hyprwm/Hyprland/discussions/11483
+hl.bind(mainMod .. " + o", hl.dsp.exec_cmd("voxtype record toggle"))
+
+-- Voxtype types its output with wtype. If you're still holding the modifier from
+-- the toggle press (e.g. SUPER) when it starts typing, Hyprland combines the held
+-- modifier with the typed characters and fires your binds (workspace jumps, random
+-- apps opening, text landing in the wrong window). While voxtype outputs text it
+-- switches into this submap, where the global binds are not active, so the typed
+-- text lands in the focused window instead of triggering shortcuts.
+-- Enabled/disabled by voxtype's pre/post_output_command hooks in
+-- ~/.config/voxtype/config.toml. F12 is an emergency escape if voxtype dies
+-- mid-output and never runs post_output_command.
+hl.define_submap("voxtype_suppress", function()
+	hl.bind("SUPER_L", hl.dsp.exec_cmd("true"))
+	hl.bind("SUPER_R", hl.dsp.exec_cmd("true"))
+	hl.bind("Control_L", hl.dsp.exec_cmd("true"))
+	hl.bind("Control_R", hl.dsp.exec_cmd("true"))
+	hl.bind("Alt_L", hl.dsp.exec_cmd("true"))
+	hl.bind("Alt_R", hl.dsp.exec_cmd("true"))
+	hl.bind("F12", hl.dsp.submap("reset"))
+end)
+
 --------------------------------
 ---- WINDOWS AND WORKSPACES ----
 --------------------------------
